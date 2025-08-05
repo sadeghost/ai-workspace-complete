@@ -1,0 +1,335 @@
+version: '3.8'
+
+services:
+  # Reverse Proxy et SSL
+  nginx:
+    image: nginx:alpine
+    container_name: ai_nginx
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ../config/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ../config/nginx/conf.d:/etc/nginx/conf.d:ro
+      - ../config/ssl:/etc/ssl/certs:ro
+      - ../logs/nginx:/var/log/nginx
+    networks:
+      - frontend
+      - backend
+    depends_on:
+      - n8n
+      - portainer
+      - grafana
+    environment:
+      - TZ=Europe/Paris
+
+  # Base de données principale PostgreSQL
+  postgres:
+    image: postgres:15-alpine
+    container_name: ai_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-ai_workspace}
+      POSTGRES_USER: ${POSTGRES_USER:-ai_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ../config/postgres/postgresql.conf:/etc/postgresql/postgresql.conf:ro
+      - ../config/postgres/init:/docker-entrypoint-initdb.d:ro
+      - ../logs/postgres:/var/log/postgresql
+    networks:
+      - backend
+    ports:
+      - "5432:5432"
+    command: >
+      postgres
+      -c config_file=/etc/postgresql/postgresql.conf
+      -c log_destination=stderr
+      -c logging_collector=on
+      -c log_directory=/var/log/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ai_admin} -d ${POSTGRES_DB:-ai_workspace}"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Cache Redis
+  redis:
+    image: redis:7-alpine
+    container_name: ai_redis
+    restart: unless-stopped
+    command: >
+      redis-server
+      --appendonly yes
+      --appendfsync everysec
+      --save 900 1
+      --save 300 10
+      --save 60 10000
+      --maxmemory 4gb
+      --maxmemory-policy allkeys-lru
+      --requirepass ${REDIS_PASSWORD}
+    volumes:
+      - redis_data:/data
+      - ../config/redis/redis.conf:/usr/local/etc/redis/redis.conf:ro
+      - ../logs/redis:/var/log/redis
+    networks:
+      - backend
+    ports:
+      - "6379:6379"
+    environment:
+      - TZ=Europe/Paris
+    healthcheck:
+      test: ["CMD", "redis-cli", "--raw", "incr", "ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # n8n - Orchestrateur d'automatisation
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: ai_n8n
+    restart: unless-stopped
+    environment:
+      - N8N_BASIC_AUTH_ACTIVE=true
+      - N8N_BASIC_AUTH_USER=${N8N_USER:-admin}
+      - N8N_BASIC_AUTH_PASSWORD=${N8N_PASSWORD}
+      - N8N_HOST=${N8N_HOST:-localhost}
+      - N8N_PORT=5678
+      - N8N_PROTOCOL=https
+      - WEBHOOK_URL=https://${N8N_HOST:-localhost}/
+      - GENERIC_TIMEZONE=Europe/Paris
+      - DB_TYPE=postgresdb
+      - DB_POSTGRESDB_HOST=postgres
+      - DB_POSTGRESDB_PORT=5432
+      - DB_POSTGRESDB_DATABASE=${POSTGRES_DB:-ai_workspace}
+      - DB_POSTGRESDB_USER=${POSTGRES_USER:-ai_admin}
+      - DB_POSTGRESDB_PASSWORD=${POSTGRES_PASSWORD}
+      - N8N_ENCRYPTION_KEY=${N8N_ENCRYPTION_KEY}
+      - N8N_USER_MANAGEMENT_DISABLED=false
+      - N8N_METRICS=true
+      - N8N_LOG_LEVEL=info
+      - N8N_LOG_OUTPUT=console,file
+      - N8N_LOG_FILE_LOCATION=/home/node/logs
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ../data/uploads:/home/node/uploads
+      - ../logs/n8n:/home/node/logs
+    networks:
+      - frontend
+      - backend
+    ports:
+      - "5678:5678"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:5678/healthz"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Jupyter Lab - Environnement de développement Python
+  jupyter:
+    image: jupyter/tensorflow-notebook:latest
+    container_name: ai_jupyter
+    restart: unless-stopped
+    environment:
+      - JUPYTER_ENABLE_LAB=yes
+      - JUPYTER_TOKEN=${JUPYTER_TOKEN}
+      - GRANT_SUDO=yes
+      - CHOWN_HOME=yes
+      - CHOWN_HOME_OPTS='-R'
+    volumes:
+      - jupyter_data:/home/jovyan/work
+      - ../data/uploads:/home/jovyan/uploads
+      - ../logs/jupyter:/home/jovyan/logs
+    networks:
+      - frontend
+      - backend
+    ports:
+      - "8888:8888"
+    user: root
+    command: >
+      bash -c "
+      pip install --quiet --no-cache-dir \
+        openai anthropic langchain \
+        fastapi uvicorn \
+        psycopg2-binary redis \
+        prometheus-client && \
+      start-notebook.sh \
+        --NotebookApp.token='${JUPYTER_TOKEN}' \
+        --NotebookApp.password='' \
+        --NotebookApp.allow_root=True \
+        --NotebookApp.ip='0.0.0.0' \
+        --NotebookApp.port=8888"
+
+  # API Gateway personnalisé
+  api_gateway:
+    build:
+      context: ../config/apis
+      dockerfile: Dockerfile
+    container_name: ai_api_gateway
+    restart: unless-stopped
+    environment:
+      - POSTGRES_URL=postgresql://${POSTGRES_USER:-ai_admin}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-ai_workspace}
+      - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379/0
+      - API_SECRET_KEY=${API_SECRET_KEY}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - ENVIRONMENT=production
+    volumes:
+      - ../data/uploads:/app/uploads
+      - ../logs/api:/app/logs
+    networks:
+      - frontend
+      - backend
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  # Prometheus - Collecte de métriques
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: ai_prometheus
+    restart: unless-stopped
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/etc/prometheus/console_libraries'
+      - '--web.console.templates=/etc/prometheus/consoles'
+      - '--storage.tsdb.retention.time=90d'
+      - '--web.enable-lifecycle'
+      - '--web.enable-admin-api'
+    volumes:
+      - ../config/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../config/monitoring/rules:/etc/prometheus/rules:ro
+      - prometheus_data:/prometheus
+      - ../logs/prometheus:/var/log/prometheus
+    networks:
+      - monitoring
+      - backend
+    ports:
+      - "9090:9090"
+
+  # Grafana - Visualisation
+  grafana:
+    image: grafana/grafana:latest
+    container_name: ai_grafana
+    restart: unless-stopped
+    environment:
+      - GF_SECURITY_ADMIN_USER=${GRAFANA_USER:-admin}
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD}
+      - GF_USERS_ALLOW_SIGN_UP=false
+      - GF_INSTALL_PLUGINS=grafana-clock-panel,grafana-simple-json-datasource
+      - GF_SERVER_DOMAIN=${GRAFANA_HOST:-localhost}
+      - GF_SERVER_ROOT_URL=https://${GRAFANA_HOST:-localhost}/grafana/
+      - GF_SERVER_SERVE_FROM_SUB_PATH=true
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ../config/monitoring/grafana/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ../config/monitoring/grafana/datasources:/etc/grafana/provisioning/datasources:ro
+      - ../logs/grafana:/var/log/grafana
+    networks:
+      - frontend
+      - monitoring
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+
+  # Portainer - Gestion Docker
+  portainer:
+    image: portainer/portainer-ce:latest
+    container_name: ai_portainer
+    restart: unless-stopped
+    command: -H unix:///var/run/docker.sock
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - portainer_data:/data
+      - ../logs/portainer:/var/log/portainer
+    networks:
+      - frontend
+    ports:
+      - "9000:9000"
+      - "9443:9443"
+
+  # Node Exporter pour métriques système
+  node_exporter:
+    image: prom/node-exporter:latest
+    container_name: ai_node_exporter
+    restart: unless-stopped
+    command:
+      - '--path.procfs=/host/proc'
+      - '--path.rootfs=/rootfs'
+      - '--path.sysfs=/host/sys'
+      - '--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)'
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/rootfs:ro
+    networks:
+      - monitoring
+    ports:
+      - "9100:9100"
+
+  # cAdvisor pour métriques conteneurs
+  cadvisor:
+    image: gcr.io/cadvisor/cadvisor:latest
+    container_name: ai_cadvisor
+    restart: unless-stopped
+    privileged: true
+    devices:
+      - /dev/kmsg:/dev/kmsg
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker:/var/lib/docker:ro
+      - /cgroup:/cgroup:ro
+    networks:
+      - monitoring
+    ports:
+      - "8080:8080"
+
+networks:
+  frontend:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.20.0.0/16
+  backend:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.21.0.0/16
+  monitoring:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.22.0.0/16
+
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local
+  n8n_data:
+    driver: local
+  jupyter_data:
+    driver: local
+  prometheus_data:
+    driver: local
+  grafana_data:
+    driver: local
+  portainer_data:
+    driver: local
+

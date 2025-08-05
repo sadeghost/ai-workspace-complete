@@ -1,0 +1,373 @@
+{
+  "name": "Workflow IA - Traitement Automatisé de Contenu",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "webhook-ia-content",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [240, 300],
+      "webhookId": "ai-content-processor"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{$json[\"content_type\"]}}",
+              "operation": "equal",
+              "value2": "text"
+            }
+          ]
+        }
+      },
+      "id": "content-type-check",
+      "name": "Vérification Type Contenu",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "url": "http://api_gateway:8000/api/ai/generate",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer {{$credentials.api_gateway_token}}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "prompt",
+              "value": "Améliore et optimise ce contenu pour le SEO et l'engagement: {{$json[\"content\"]}}"
+            },
+            {
+              "name": "model",
+              "value": "gpt-4"
+            },
+            {
+              "name": "max_tokens",
+              "value": "2000"
+            },
+            {
+              "name": "temperature",
+              "value": "0.7"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "ai-content-optimization",
+      "name": "Optimisation IA du Contenu",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [680, 200],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "api-gateway-auth",
+          "name": "API Gateway Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "http://api_gateway:8000/api/data/query",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer {{$credentials.api_gateway_token}}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "query",
+              "value": "INSERT INTO processed_content (original_content, optimized_content, processing_date, content_type) VALUES (:original, :optimized, NOW(), :type)"
+            },
+            {
+              "name": "parameters",
+              "value": {
+                "original": "={{$node[\"Webhook Trigger\"].json[\"content\"]}}",
+                "optimized": "={{$node[\"Optimisation IA du Contenu\"].json[\"response\"]}}",
+                "type": "={{$node[\"Webhook Trigger\"].json[\"content_type\"]}}"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "save-to-database",
+      "name": "Sauvegarde en Base",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [900, 200],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "api-gateway-auth",
+          "name": "API Gateway Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "http://api_gateway:8000/api/cache/{{$node[\"Webhook Trigger\"].json[\"cache_key\"]}}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer {{$credentials.api_gateway_token}}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "optimized_content",
+              "value": "={{$node[\"Optimisation IA du Contenu\"].json[\"response\"]}}"
+            },
+            {
+              "name": "processing_time",
+              "value": "={{$node[\"Optimisation IA du Contenu\"].json[\"processing_time\"]}}"
+            },
+            {
+              "name": "tokens_used",
+              "value": "={{$node[\"Optimisation IA du Contenu\"].json[\"tokens_used\"]}}"
+            },
+            {
+              "name": "timestamp",
+              "value": "={{new Date().toISOString()}}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "cache-result",
+      "name": "Mise en Cache",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [1120, 200],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "api-gateway-auth",
+          "name": "API Gateway Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": {
+          "success": true,
+          "message": "Contenu traité avec succès",
+          "data": {
+            "original_length": "={{$node[\"Webhook Trigger\"].json[\"content\"].length}}",
+            "optimized_length": "={{$node[\"Optimisation IA du Contenu\"].json[\"response\"].length}}",
+            "processing_time": "={{$node[\"Optimisation IA du Contenu\"].json[\"processing_time\"]}}",
+            "tokens_used": "={{$node[\"Optimisation IA du Contenu\"].json[\"tokens_used\"]}}",
+            "optimized_content": "={{$node[\"Optimisation IA du Contenu\"].json[\"response\"]}}"
+          }
+        }
+      },
+      "id": "success-response",
+      "name": "Réponse Succès",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1340, 200]
+    },
+    {
+      "parameters": {
+        "url": "={{$node[\"Webhook Trigger\"].json[\"notification_webhook\"]}}",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "type",
+              "value": "content_processed"
+            },
+            {
+              "name": "status",
+              "value": "success"
+            },
+            {
+              "name": "content_id",
+              "value": "={{$node[\"Webhook Trigger\"].json[\"content_id\"]}}"
+            },
+            {
+              "name": "processing_time",
+              "value": "={{$node[\"Optimisation IA du Contenu\"].json[\"processing_time\"]}}"
+            },
+            {
+              "name": "timestamp",
+              "value": "={{new Date().toISOString()}}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "notification-webhook",
+      "name": "Notification Webhook",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [1120, 400]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": {
+          "success": false,
+          "message": "Type de contenu non supporté",
+          "supported_types": ["text", "markdown", "html"]
+        }
+      },
+      "id": "error-response",
+      "name": "Réponse Erreur",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [680, 400]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{$node[\"Webhook Trigger\"].json[\"notification_webhook\"]}}",
+              "operation": "isNotEmpty"
+            }
+          ]
+        }
+      },
+      "id": "notification-check",
+      "name": "Vérification Notification",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [900, 400]
+    }
+  ],
+  "connections": {
+    "Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Vérification Type Contenu",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Vérification Type Contenu": {
+      "main": [
+        [
+          {
+            "node": "Optimisation IA du Contenu",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Réponse Erreur",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Optimisation IA du Contenu": {
+      "main": [
+        [
+          {
+            "node": "Sauvegarde en Base",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sauvegarde en Base": {
+      "main": [
+        [
+          {
+            "node": "Mise en Cache",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Vérification Notification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mise en Cache": {
+      "main": [
+        [
+          {
+            "node": "Réponse Succès",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Vérification Notification": {
+      "main": [
+        [
+          {
+            "node": "Notification Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "1",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "id": "workflow-ia-content-processor",
+  "tags": [
+    {
+      "createdAt": "2025-04-08T10:00:00.000Z",
+      "updatedAt": "2025-04-08T10:00:00.000Z",
+      "id": "tag-ia",
+      "name": "IA"
+    },
+    {
+      "createdAt": "2025-04-08T10:00:00.000Z",
+      "updatedAt": "2025-04-08T10:00:00.000Z",
+      "id": "tag-automation",
+      "name": "Automatisation"
+    }
+  ]
+}
+

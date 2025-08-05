@@ -1,0 +1,209 @@
+groups:
+  - name: ai-workspace-infrastructure
+    rules:
+      - alert: ServiceDown
+        expr: up == 0
+        for: 1m
+        labels:
+          severity: critical
+          category: infrastructure
+        annotations:
+          summary: "Service {{ $labels.job }} est arrêté"
+          description: "Le service {{ $labels.job }} sur l'instance {{ $labels.instance }} est arrêté depuis plus d'1 minute."
+
+      - alert: HighCPUUsage
+        expr: 100 - (avg by (instance) (irate(node_cpu_seconds_total{mode="idle"}[5m])) * 100) > 80
+        for: 5m
+        labels:
+          severity: warning
+          category: performance
+        annotations:
+          summary: "Utilisation CPU élevée"
+          description: "L'utilisation CPU sur {{ $labels.instance }} est de {{ $value }}% depuis plus de 5 minutes."
+
+      - alert: CriticalCPUUsage
+        expr: 100 - (avg by (instance) (irate(node_cpu_seconds_total{mode="idle"}[5m])) * 100) > 95
+        for: 2m
+        labels:
+          severity: critical
+          category: performance
+        annotations:
+          summary: "Utilisation CPU critique"
+          description: "L'utilisation CPU sur {{ $labels.instance }} est de {{ $value }}% depuis plus de 2 minutes."
+
+      - alert: HighMemoryUsage
+        expr: (1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) * 100 > 85
+        for: 5m
+        labels:
+          severity: warning
+          category: performance
+        annotations:
+          summary: "Utilisation mémoire élevée"
+          description: "L'utilisation mémoire sur {{ $labels.instance }} est de {{ $value }}% depuis plus de 5 minutes."
+
+      - alert: CriticalMemoryUsage
+        expr: (1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) * 100 > 95
+        for: 2m
+        labels:
+          severity: critical
+          category: performance
+        annotations:
+          summary: "Utilisation mémoire critique"
+          description: "L'utilisation mémoire sur {{ $labels.instance }} est de {{ $value }}% depuis plus de 2 minutes."
+
+      - alert: HighDiskUsage
+        expr: (1 - (node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"})) * 100 > 85
+        for: 5m
+        labels:
+          severity: warning
+          category: storage
+        annotations:
+          summary: "Utilisation disque élevée"
+          description: "L'utilisation du disque sur {{ $labels.instance }} est de {{ $value }}% depuis plus de 5 minutes."
+
+      - alert: CriticalDiskUsage
+        expr: (1 - (node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"})) * 100 > 95
+        for: 2m
+        labels:
+          severity: critical
+          category: storage
+        annotations:
+          summary: "Utilisation disque critique"
+          description: "L'utilisation du disque sur {{ $labels.instance }} est de {{ $value }}% depuis plus de 2 minutes."
+
+  - name: ai-workspace-applications
+    rules:
+      - alert: PostgreSQLDown
+        expr: up{job="postgres"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          category: database
+        annotations:
+          summary: "PostgreSQL est arrêté"
+          description: "La base de données PostgreSQL est inaccessible depuis plus d'1 minute."
+
+      - alert: PostgreSQLTooManyConnections
+        expr: pg_stat_database_numbackends{datname="ai_workspace"} > 150
+        for: 5m
+        labels:
+          severity: warning
+          category: database
+        annotations:
+          summary: "Trop de connexions PostgreSQL"
+          description: "PostgreSQL a {{ $value }} connexions actives, ce qui dépasse le seuil recommandé."
+
+      - alert: RedisDown
+        expr: up{job="redis"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          category: cache
+        annotations:
+          summary: "Redis est arrêté"
+          description: "Le serveur Redis est inaccessible depuis plus d'1 minute."
+
+      - alert: RedisHighMemoryUsage
+        expr: redis_memory_used_bytes / redis_memory_max_bytes * 100 > 90
+        for: 5m
+        labels:
+          severity: warning
+          category: cache
+        annotations:
+          summary: "Utilisation mémoire Redis élevée"
+          description: "Redis utilise {{ $value }}% de sa mémoire allouée depuis plus de 5 minutes."
+
+      - alert: N8NDown
+        expr: up{job="n8n"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          category: automation
+        annotations:
+          summary: "n8n est arrêté"
+          description: "Le service d'automatisation n8n est inaccessible depuis plus de 2 minutes."
+
+      - alert: APIGatewayDown
+        expr: up{job="api-gateway"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          category: api
+        annotations:
+          summary: "API Gateway est arrêté"
+          description: "L'API Gateway est inaccessible depuis plus d'1 minute."
+
+      - alert: HighAPIErrorRate
+        expr: rate(api_requests_total{status=~"5.."}[5m]) / rate(api_requests_total[5m]) * 100 > 5
+        for: 5m
+        labels:
+          severity: warning
+          category: api
+        annotations:
+          summary: "Taux d'erreur API élevé"
+          description: "Le taux d'erreur de l'API Gateway est de {{ $value }}% depuis plus de 5 minutes."
+
+      - alert: SlowAPIResponse
+        expr: histogram_quantile(0.95, rate(api_request_duration_seconds_bucket[5m])) > 2
+        for: 5m
+        labels:
+          severity: warning
+          category: performance
+        annotations:
+          summary: "Temps de réponse API lent"
+          description: "Le 95e percentile du temps de réponse API est de {{ $value }}s depuis plus de 5 minutes."
+
+  - name: ai-workspace-security
+    rules:
+      - alert: TooManyFailedLogins
+        expr: increase(fail2ban_banned_total[1h]) > 10
+        for: 0m
+        labels:
+          severity: warning
+          category: security
+        annotations:
+          summary: "Trop de tentatives de connexion échouées"
+          description: "{{ $value }} adresses IP ont été bannies par Fail2Ban dans la dernière heure."
+
+      - alert: UnauthorizedAPIAccess
+        expr: rate(api_requests_total{status="401"}[5m]) > 0.1
+        for: 2m
+        labels:
+          severity: warning
+          category: security
+        annotations:
+          summary: "Tentatives d'accès non autorisées à l'API"
+          description: "{{ $value }} tentatives d'accès non autorisées par seconde détectées sur l'API Gateway."
+
+  - name: ai-workspace-business
+    rules:
+      - alert: NoWorkflowExecutions
+        expr: increase(n8n_executions_total[1h]) == 0
+        for: 1h
+        labels:
+          severity: warning
+          category: business
+        annotations:
+          summary: "Aucune exécution de workflow"
+          description: "Aucun workflow n8n n'a été exécuté dans la dernière heure."
+
+      - alert: HighWorkflowFailureRate
+        expr: rate(n8n_executions_failed_total[5m]) / rate(n8n_executions_total[5m]) * 100 > 10
+        for: 10m
+        labels:
+          severity: warning
+          category: business
+        annotations:
+          summary: "Taux d'échec des workflows élevé"
+          description: "{{ $value }}% des workflows échouent depuis plus de 10 minutes."
+
+      - alert: LongRunningWorkflow
+        expr: n8n_workflow_execution_duration_seconds > 300
+        for: 0m
+        labels:
+          severity: warning
+          category: performance
+        annotations:
+          summary: "Workflow à exécution longue"
+          description: "Le workflow {{ $labels.workflow_name }} s'exécute depuis {{ $value }} secondes."
+
